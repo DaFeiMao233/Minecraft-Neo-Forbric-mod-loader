@@ -18,7 +18,6 @@ package net.forbric.kernel.runtime;
 
 import java.util.function.Consumer;
 
-import net.forbric.kernel.boot.MixedModInventory;
 import net.forbric.kernel.util.Caught;
 import net.forbric.kernel.util.ForbricLog;
 import net.minecraft.server.MinecraftServer;
@@ -82,6 +81,7 @@ public final class KernelServerDuties {
 	 * @param neoBus NeoForge's {@code IEventBus} itself, not a bridge's guarded view of it
 	 */
 	public static void installStartedDuties(Object neoBus) {
+		KernelMixedMods mixedMods = new KernelMixedMods((IEventBus) neoBus);
 		installStartedDuties(neoBus, server -> {
 			net.forbric.kernel.boot.KernelLoadReport.write();
 			if (!net.forbric.kernel.boot.KernelFabricEcosystem.physicalSide().isClient()
@@ -90,24 +90,8 @@ public final class KernelServerDuties {
 				server.halt(false);
 				return;
 			}
-			activateMixedMods(server);
+			mixedMods.start(server);
 		});
-	}
-
-	private static void activateMixedMods(MinecraftServer server) {
-		for (MixedModInventory.Activation result : MixedModInventory.active().activateWorld(command -> {
-			boolean[] successful = {false};
-			var source = server.createCommandSourceStack().withCallback((success, value) -> successful[0] |= success);
-			server.getCommands().performPrefixedCommand(source, command);
-			if (!successful[0]) throw new IllegalStateException("server command reported no success");
-		})) {
-			ForbricLog.info("[Forbric/MixedMods] %s: %d world-start command(s) applied, %d failed",
-					result.path().getFileName(), result.applied(), result.failures().size());
-			for (MixedModInventory.Failure failure : result.failures()) {
-				ForbricLog.warn("[Forbric/MixedMods] %s command %d: %s", result.path().getFileName(),
-						failure.commandIndex(), failure.detail());
-			}
-		}
 	}
 
 	/** {@link #installStartedDuties(Object)} with the kernel's own work handed in, so a test can see it run. */

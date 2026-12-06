@@ -32,17 +32,37 @@ mods/
 └── example-levilamina.dll
 ```
 
-Launch `26.2-forbric` and enter a world to use these extensions in a single save. For example, you can build a house with blocks from a Fabric mod and manage the area with commands from a Bukkit plugin.
+Launch `26.2-forbric` and enter a world. For example, you can build with blocks from a Fabric mod and run area-management commands declared by a Bukkit package's world bridge.
 
 ## How startup loads your files
 
 1. **Identify each file.** NeoForbric scans `mods/` and reads the manifests and metadata inside each package. A Fabric mod and a Bukkit plugin can both be `.jar` files, and each can be identified by its own manifest.
-2. **Resolve dependencies.** The kernel determines the load order and calls each mod or plugin's entry point.
-3. **Connect the extensions to the world.** Extensions use their own APIs. NeoForbric connects their content and events to the current world.
+2. **Resolve dependencies.** The native loaders handle Fabric and NeoForge entry points and dependencies. World bridges declare required dependencies with `requires` and ordering preferences with `loadAfter`.
+3. **Connect the extensions to the world.** Configured bridges run commands on the current Minecraft server at world startup, shutdown, player join, player leave, or a specified tick interval.
+
+### Configure a world bridge
+
+Put `forbric-world.json` at the root of an archive or place a matching file alongside the package, such as `rooms.phar.forbric-world.json`. The sidecar takes precedence when both files exist.
+
+```json
+{
+  "schemaVersion": 2,
+  "id": "rooms",
+  "onWorldReady": ["scoreboard objectives add rooms_tick dummy"],
+  "onPlayerJoin": ["tag @s add rooms_visitor"],
+  "onPlayerLeave": ["tag @s remove rooms_visitor"],
+  "onTick": { "every": 200, "commands": ["scoreboard players add #timer rooms_tick 1"] },
+  "onWorldStop": ["scoreboard objectives remove rooms_tick"]
+}
+```
+
+`requires` accepts another bridge's `id`, `fabric:<modid>`, or `neoforge:<modid>`. This includes aliases a Fabric mod declares through `provides`. `loadAfter` orders bridges that are ready to run. In player hooks, `@s` refers to the player. At shutdown, the bridge runs `onPlayerLeave` for players still online before running `onWorldStop`.
+
+Archives can reference packaged command files with an action such as `{"function":"functions/setup.mcfunction"}`. Bridges share a budget of 256 scheduled commands per server tick. Batches that exceed the remaining budget wait for a later tick. Existing `schemaVersion: 1` world-start manifests still work.
 
 ## Check what loaded
 
-Open **Mods (Forbric)** from the title screen or pause menu to see the detected type and load status of each mod, plugin, and add-on. Select **Config** to open a mod's settings when available. Fabric configuration screens supplied through Mod Menu require Mod Menu to be installed.
+Open **Mods (Forbric) → Packages** from the title screen or pause menu to filter packages by filename, detected format, or status. Details include bridge IDs, command results, and missing dependencies. The disk report updates after the scan and when the world starts or stops. Select **Config** to open a native mod's settings when available. Fabric configuration screens supplied through Mod Menu require Mod Menu to be installed.
 
 Start with one build of each mod. If you put multiple builds of the same mod in the folder, `forbric-mods.txt` next to `mods/` records which one the loader chose.
 
@@ -56,7 +76,7 @@ java -jar forbric-kernel-installer-0.3.0.jar --doctor
 
 | Symptom | What to check |
 | --- | --- |
-| An extension is missing from the list or some features are unavailable | Check its detected type and load status in **Mods (Forbric)** or `.forbric-kernel/load-report.txt`, then check its dependencies. |
+| An extension is missing from the list or some features are unavailable | Check **Packages** or `.forbric-kernel/mixed-mods.json`. See `.forbric-kernel/load-report.txt` for native mod issues. |
 | The game crashes | Collect the full report from `crash-reports/`. If `.forbric-kernel/crash-analysis.txt` is present, check which mods it lists. |
 | The NeoForge build of Sodium crashes on 0.3.0 | Try installing Fabric API, or use the Fabric builds of Sodium and the mods that depend on it. |
 | A dedicated server stops during startup | Check the log for the extension and dependency named by the compatibility policy. |

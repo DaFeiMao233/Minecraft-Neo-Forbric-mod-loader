@@ -32,17 +32,37 @@ mods/
 └── example-levilamina.dll
 ```
 
-运行 `26.2-forbric` 并进入世界，就能在一份存档里使用这些扩展提供的内容。例如，你可以用 Fabric 模组的方块建造房屋，再用 Bukkit 插件的命令管理这片区域。
+运行 `26.2-forbric` 并进入世界。例如，可以用 Fabric 模组提供的方块建房，再让配置了世界桥接的 Bukkit 插件包执行区域管理命令。
 
 ## 启动时如何加载
 
 1. **识别文件。** NeoForbric 扫描 `mods/` 并读取包内的清单和元数据。同样是 `.jar`，Fabric 模组和 Bukkit 插件也能按各自的清单识别。
-2. **处理依赖。** 内核确定加载顺序，再调用每个模组或插件的入口。
-3. **接入世界。** 各生态的扩展使用各自的 API，NeoForbric 把它们的内容和事件接入当前世界。
+2. **处理依赖。** Fabric 和 NeoForge 模组由原加载器处理入口和依赖。世界桥接包用 `requires` 声明硬依赖，用 `loadAfter` 调整顺序。
+3. **接入世界。** 已配置的桥接包在当前 Minecraft 服务端执行命令，可响应世界启动、关闭、玩家进出和定时事件。
+
+### 给扩展包配置世界桥接
+
+把 `forbric-world.json` 放在归档根目录，或者在包旁放一个同名附属文件，例如 `rooms.phar.forbric-world.json`。两个文件同时存在时优先用附属文件。
+
+```json
+{
+  "schemaVersion": 2,
+  "id": "rooms",
+  "onWorldReady": ["scoreboard objectives add rooms_tick dummy"],
+  "onPlayerJoin": ["tag @s add rooms_visitor"],
+  "onPlayerLeave": ["tag @s remove rooms_visitor"],
+  "onTick": { "every": 200, "commands": ["scoreboard players add #timer rooms_tick 1"] },
+  "onWorldStop": ["scoreboard objectives remove rooms_tick"]
+}
+```
+
+`requires` 可以引用其他桥接包的 `id`、`fabric:<modid>` 或 `neoforge:<modid>`，也支持 Fabric 模组通过 `provides` 声明的别名。`loadAfter` 只调整已就绪桥接包的顺序。玩家钩子里的 `@s` 指该玩家，关闭世界时会先为仍在线的玩家执行 `onPlayerLeave`，再执行 `onWorldStop`。
+
+归档包可以在动作列表里用 `{"function":"functions/setup.mcfunction"}` 引用包内的命令文件。所有桥接包共用每刻 256 条定时命令的额度，排不下的整批命令延后执行。旧版 `schemaVersion: 1` 的 `onWorldReady` 仍可用。
 
 ## 查看加载结果
 
-在标题界面或暂停菜单打开 **Mods (Forbric)**，查看每个模组、插件和附加包的识别结果与加载状态。有设置界面的模组可以通过 **Config** 打开。通过 Mod Menu 提供设置界面的 Fabric 模组需要同时安装 Mod Menu。
+在标题界面或暂停菜单打开 **Mods (Forbric) → Packages**，按文件名、格式或状态筛选混装包。详情会显示桥接 ID、命令结果和缺失依赖。磁盘上的诊断报告会在扫描结束、世界启动和关闭时更新。原生模组的设置可通过 **Config** 打开。通过 Mod Menu 提供设置界面的 Fabric 模组需要同时安装 Mod Menu。
 
 建议每个模组先放一个构建版本。如果目录里有同一个模组的多个构建，可在 `mods/` 旁边的 `forbric-mods.txt` 查看加载器选了哪一个。
 
@@ -56,7 +76,7 @@ java -jar forbric-kernel-installer-0.3.0.jar --doctor
 
 | 现象 | 检查位置 |
 | --- | --- |
-| 扩展没有出现在列表里，或部分功能没生效 | 在 **Mods (Forbric)** 或 `.forbric-kernel/load-report.txt` 查看识别和加载状态，再核对前置库。 |
+| 扩展没有出现在列表里，或部分功能没生效 | 先看 **Packages** 或 `.forbric-kernel/mixed-mods.json`。原生模组问题查看 `.forbric-kernel/load-report.txt`。 |
 | 游戏崩溃 | 从 `crash-reports/` 收集完整报告。如果有 `.forbric-kernel/crash-analysis.txt`，查看其中涉及的模组。 |
 | 0.3.0 上的 NeoForge 版 Sodium 启动崩溃 | 尝试安装 Fabric API，或者把 Sodium 和依赖它的模组一并换成 Fabric 版。 |
 | 专用服务器在启动时停止 | 在日志中查看兼容策略点名的扩展及其依赖。 |

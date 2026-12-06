@@ -140,10 +140,15 @@ public final class KernelModListScreen extends Screen {
 		this.list.setX(0);
 		addRenderableWidget(this.list);
 
+		int sideWidth = Math.min(100, Math.max(1, this.width / 3 - 2 * PAD));
+		int doneWidth = Math.min(200, Math.max(1, this.width - 2 * (sideWidth + 2 * PAD)));
+		int y = this.height - 26;
+		addRenderableWidget(Button.builder(Component.literal("Packages"), b -> this.minecraft.gui.setScreen(new KernelMixedPackageScreen(this)))
+				.bounds(PAD, y, sideWidth, 20).build());
 		this.config = addRenderableWidget(Button.builder(Component.literal("Config"), b -> openConfig())
-				.bounds(this.width - 110, this.height - 26, 100, 20).build());
+				.bounds(this.width - PAD - sideWidth, y, sideWidth, 20).build());
 		addRenderableWidget(Button.builder(Component.translatable("gui.done"), b -> onClose())
-				.bounds(this.width / 2 - 100, this.height - 26, 200, 20).build());
+				.bounds((this.width - doneWidth) / 2, y, doneWidth, 20).build());
 
 		this.planned = KernelModConfigScreens.rows();
 		rebuild(this.search.getValue());

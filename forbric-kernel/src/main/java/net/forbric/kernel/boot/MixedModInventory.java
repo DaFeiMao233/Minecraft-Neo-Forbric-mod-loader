@@ -17,7 +17,6 @@ package net.forbric.kernel.boot;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.StringReader;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -26,31 +25,31 @@ import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.zip.ZipFile;
 
-import com.electronwill.nightconfig.core.Config;
-import com.electronwill.nightconfig.json.JsonParser;
+import net.forbric.api.DiscoveredMod;
+import net.forbric.api.ModCatalog;
+import net.forbric.api.ModPresence;
+import net.forbric.kernel.boot.WorldBridgeManifest.Hook;
 import net.forbric.kernel.discovery.ForbricModDiscoverer;
+import net.forbric.kernel.util.Caught;
 import net.forbric.kernel.util.ForbricLog;
 
 /** Inspects the instance's shared mods directory and prepares declarative world actions. */
 public final class MixedModInventory {
 	static final String WORLD_MANIFEST = "forbric-world.json";
 	private static final String WORLD_SUFFIX = "." + WORLD_MANIFEST;
-	private static final int MAX_MANIFEST_BYTES = 16 * 1024;
 	private static final int MAX_STUB_BYTES = 64 * 1024;
-	private static final int MAX_COMMANDS = 64;
-	private static final int MAX_COMMAND_LENGTH = 1024;
 	private static final Pattern PHAR_HALT = Pattern.compile("\\b__HALT_COMPILER\\s*\\(\\s*\\)\\s*;", Pattern.CASE_INSENSITIVE);
-	private static final MixedModInventory EMPTY = new MixedModInventory(List.of());
+	private static final MixedModInventory EMPTY = new MixedModInventory(null, List.of());
 	private static volatile MixedModInventory active = EMPTY;
 
 	public enum Kind {
@@ -76,10 +75,24 @@ public final class MixedModInventory {
 		}
 	}
 
-	private final List<Package> packages;
+	private record Entry(Package info, WorldBridgeManifest manifest) { }
 
-	private MixedModInventory(List<Package> packages) {
-		this.packages = List.copyOf(packages);
+	private final List<Package> packages;
+	private final List<MixedModSession.Binding> bridges;
+	private final Set<Path> bridgedPaths;
+	private final Path reportPath;
+	private volatile List<MixedModReport.Row> reportRows;
+
+	private MixedModInventory(Path modsDir, List<Entry> entries) {
+		packages = entries.stream().map(Entry::info).toList();
+		bridges = entries.stream().filter(entry -> entry.manifest() != null)
+				.map(entry -> new MixedModSession.Binding(entry.info().path(), entry.manifest())).toList();
+		var paths = new LinkedHashSet<Path>();
+		for (var bridge : bridges) paths.add(key(bridge.path()));
+		bridgedPaths = Set.copyOf(paths);
+		Path instance = modsDir == null ? null : key(modsDir).getParent();
+		reportPath = instance == null ? null : instance.resolve(".forbric-kernel").resolve("mixed-mods.json");
+		reportRows = MixedModReport.snapshot(this, null);
 	}
 
 	public List<Package> packages() {
@@ -95,10 +108,11 @@ public final class MixedModInventory {
 		try {
 			inventory = scan(modsDir, path -> disabled.contains(path.getFileName().toString()));
 		} catch (IOException e) {
-			ForbricLog.warn("[Forbric/MixedMods] Could not inventory %s: %s", modsDir, e.getMessage());
-			inventory = EMPTY;
+			Caught.warn(e, "[Forbric/MixedMods] Could not inventory %s; continuing with native discovery", modsDir);
+			inventory = new MixedModInventory(modsDir, List.of());
 		}
 		active = inventory;
+		inventory.writeReport(null);
 		for (Package entry : inventory.packages()) {
 			if (entry.status() == Status.NATIVE_CANDIDATE) continue;
 			ForbricLog.info("[Forbric/MixedMods] %s %s: %s (%s)", entry.path().getFileName(), entry.kinds(),
@@ -108,15 +122,17 @@ public final class MixedModInventory {
 	}
 
 	boolean isBridged(Path path) {
-		Path key = path.toAbsolutePath().normalize();
-		return packages.stream().anyMatch(entry -> entry.status() == Status.WORLD_BRIDGE
-				&& entry.path().toAbsolutePath().normalize().equals(key));
+		return bridgedPaths.contains(key(path));
+	}
+
+	private static Path key(Path path) {
+		return path.toAbsolutePath().normalize();
 	}
 
 	static MixedModInventory scan(Path modsDir, Predicate<Path> disabled) throws IOException {
-		if (!Files.isDirectory(modsDir)) return EMPTY;
+		if (!Files.isDirectory(modsDir)) return new MixedModInventory(modsDir, List.of());
 		try (var files = Files.list(modsDir)) {
-			return new MixedModInventory(files.filter(Files::isRegularFile)
+			return new MixedModInventory(modsDir, files.filter(Files::isRegularFile)
 					.filter(path -> !lowerName(path).endsWith(WORLD_SUFFIX)).sorted()
 					.map(path -> inspect(path, disabled.test(path))).toList());
 		} catch (UncheckedIOException e) {
@@ -124,30 +140,77 @@ public final class MixedModInventory {
 		}
 	}
 
-	/** Runs each command in the order used by the inventory and records per-package outcomes. */
 	public List<Activation> activateWorld(Consumer<String> execute) {
-		List<Activation> results = new ArrayList<>();
-		for (Package entry : packages) {
-			if (entry.status() != Status.WORLD_BRIDGE) continue;
-			int applied = 0;
-			List<Failure> failures = new ArrayList<>();
-			for (int index = 0; index < entry.commands().size(); index++) {
-				try {
-					execute.accept(entry.commands().get(index));
-					applied++;
-				} catch (RuntimeException e) {
-					failures.add(new Failure(index + 1, e.toString()));
-				}
-			}
-			results.add(new Activation(entry.path(), applied, failures));
-		}
-		return List.copyOf(results);
+		return openWorld().start(execute);
 	}
 
-	private static Package inspect(Path path, boolean disabled) {
+	public MixedModSession openWorld() {
+		return openWorldWithBuiltins(Set.of());
+	}
+
+	public MixedModSession openWorldWithBuiltins(Set<String> builtins) {
+		var platformIds = new LinkedHashSet<>(builtins);
+		var fabricKnown = KernelFabricEcosystem.knownModIds();
+		for (String id : List.of("minecraft", "java", "fabricloader")) {
+			if (fabricKnown.contains(id)) platformIds.add("fabric:" + id);
+		}
+		return openWorld(nativeDependencies(platformIds, ModCatalog.everything(), ModPresence::metadata));
+	}
+
+	static Set<String> nativeDependencies(Set<String> builtins, List<ModCatalog.Entry> mods,
+			Function<String, DiscoveredMod> metadata) {
+		Set<String> nativeMods = new LinkedHashSet<>(builtins);
+		for (ModCatalog.Entry mod : mods) {
+			if (mod.ecosystem() == null || (mod.status() != ModCatalog.Status.OK && mod.status() != ModCatalog.Status.DEGRADED)) continue;
+			String prefix = mod.ecosystem().name().toLowerCase(Locale.ROOT) + ":";
+			nativeMods.add(prefix + mod.modId());
+			DiscoveredMod declared = metadata.apply(mod.modId());
+			if (declared == null || declared.getEcosystem() != mod.ecosystem() || !mod.modId().equals(declared.getId())) continue;
+			for (String alias : declared.getAliases()) {
+				if (alias != null && !alias.isBlank()) nativeMods.add(prefix + alias);
+			}
+		}
+		return Set.copyOf(nativeMods);
+	}
+
+	public MixedModSession openWorld(Set<String> nativeMods) {
+		return new MixedModSession(bridges, nativeMods);
+	}
+
+	public boolean hasBridges() {
+		return !bridges.isEmpty();
+	}
+
+	public Path reportPath() {
+		return reportPath;
+	}
+
+	public List<MixedModReport.Row> reportRows() {
+		return reportRows;
+	}
+
+	public void publishReport(MixedModSession world) {
+		reportRows = MixedModReport.snapshot(this, world);
+	}
+
+	public void writeReport(MixedModSession world) {
+		publishReport(world);
+		if (reportPath == null) return;
+		try {
+			MixedModReport.write(reportPath, reportRows);
+		} catch (IOException e) {
+			Caught.warn(e, "[Forbric/MixedMods] Could not write %s; keeping in-memory inventory", reportPath);
+		}
+	}
+
+	private static Entry finding(Path path, List<Kind> kinds, Status status, String detail) {
+		return new Entry(new Package(path, kinds, status, List.of(), detail), null);
+	}
+
+	private static Entry inspect(Path path, boolean disabled) {
 		String name = lowerName(path);
 		if (disabled || name.endsWith(".disabled")) {
-			return new Package(path, List.of(), Status.DISABLED, List.of(), "switched off by file name");
+			return finding(path, List.of(), Status.DISABLED, "switched off by file name");
 		}
 		Set<Kind> kinds = new LinkedHashSet<>();
 		try {
@@ -166,7 +229,8 @@ public final class MixedModInventory {
 			if (miniWorldName(name)) kinds.add(Kind.MINIWORLD);
 			return prepare(path, kinds, null);
 		} catch (IOException | IllegalArgumentException e) {
-			return new Package(path, List.copyOf(kinds), Status.UNREADABLE, List.of(), e.toString());
+			Caught.expected(e);
+			return finding(path, List.copyOf(kinds), Status.UNREADABLE, e.toString());
 		}
 	}
 
@@ -223,54 +287,29 @@ public final class MixedModInventory {
 		return entry != null && !entry.isDirectory();
 	}
 
-	private static Package prepare(Path path, Set<Kind> kinds, ZipFile zip) throws IOException {
+	private static Entry prepare(Path path, Set<Kind> kinds, ZipFile zip) throws IOException {
 		List<Kind> detected = List.copyOf(kinds);
 		if (detected.isEmpty()) {
-			return new Package(path, detected, Status.UNKNOWN, List.of(), "no known format marker");
+			return finding(path, detected, Status.UNKNOWN, "no known format marker");
 		}
 		if (path.getFileName().toString().endsWith(".jar") && (kinds.contains(Kind.FABRIC) || kinds.contains(Kind.NEOFORGE))
 				&& !(kinds.contains(Kind.FORGE) && MultiLoaderArbiter.refused(path))) {
-			return new Package(path, detected, Status.NATIVE_CANDIDATE, List.of(), "use native discovery");
+			return finding(path, detected, Status.NATIVE_CANDIDATE, "use native discovery");
 		}
 		Path sidecar = path.resolveSibling(path.getFileName() + WORLD_SUFFIX);
-		List<String> commands;
+		WorldBridgeManifest manifest;
 		if (Files.isRegularFile(sidecar)) {
 			try (InputStream input = Files.newInputStream(sidecar)) {
-				commands = readCommands(input);
+				manifest = WorldBridgeManifest.read(input, zip);
 			}
 		} else if (zip != null && has(zip, WORLD_MANIFEST)) {
 			try (InputStream input = zip.getInputStream(zip.getEntry(WORLD_MANIFEST))) {
-				commands = readCommands(input);
+				manifest = WorldBridgeManifest.read(input, zip);
 			}
 		} else {
-			return new Package(path, detected, Status.ADAPTER_REQUIRED, List.of(), "no " + WORLD_MANIFEST);
+			return finding(path, detected, Status.ADAPTER_REQUIRED, "no " + WORLD_MANIFEST);
 		}
-		return new Package(path, detected, Status.WORLD_BRIDGE, commands, commands.size() + " world-start command(s)");
-	}
-
-	private static List<String> readCommands(InputStream input) throws IOException {
-		byte[] bytes = input.readNBytes(MAX_MANIFEST_BYTES + 1);
-		if (bytes.length > MAX_MANIFEST_BYTES) throw new IOException(WORLD_MANIFEST + " exceeds " + MAX_MANIFEST_BYTES + " bytes");
-		String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
-		Config config;
-		try {
-			config = new JsonParser().setEmptyDataAccepted(false).setTrailingDataAccepted(false).parse(new StringReader(text));
-		} catch (RuntimeException | StackOverflowError e) {
-			throw new IOException("invalid " + WORLD_MANIFEST, e);
-		}
-		if (!Integer.valueOf(1).equals(config.get("schemaVersion"))) throw new IOException("schemaVersion must be 1");
-		if (!(config.get("onWorldReady") instanceof List<?> values) || values.isEmpty() || values.size() > MAX_COMMANDS) {
-			throw new IOException("onWorldReady must contain 1 to " + MAX_COMMANDS + " commands");
-		}
-		List<String> commands = new ArrayList<>();
-		for (Object value : values) {
-			if (!(value instanceof String command) || command.isBlank() || command.length() > MAX_COMMAND_LENGTH
-					|| command.chars().anyMatch(Character::isISOControl)) {
-				throw new IOException("onWorldReady entries must be non-empty single-line commands of at most "
-						+ MAX_COMMAND_LENGTH + " characters");
-			}
-			commands.add(command.strip());
-		}
-		return commands;
+		String detail = manifest.id().isEmpty() ? "world-start commands" : "bridge " + manifest.id();
+		return new Entry(new Package(path, detected, Status.WORLD_BRIDGE, manifest.commands(Hook.START), detail), manifest);
 	}
 }
