@@ -63,7 +63,12 @@ final class InstallerGui {
 			+ "Licensing: Forbric reuses the Apache-2.0 fabric-loader substrate; the Forge side is clean-room. "
 			+ "The Forge-patched Minecraft is built locally and never redistributed.";
 
-	private final JFrame frame = new JFrame("Forbric Installer");
+	private static final Color HEADER_BACKGROUND = new Color(0x211932);
+	private static final Color ACCENT = new Color(0xC8ADFF);
+	private static final Color HEADER_TEXT = new Color(0xE8DDF9);
+	private static final Color LOG_BACKGROUND = new Color(0x161322);
+
+	private final JFrame frame = new JFrame("NeoForbric Legacy Installer");
 	private final JTextField mcDirField = new JTextField();
 	private final JComboBox<String> modeBox = new JComboBox<>(new String[]{
 			"Intermediary v1 — Fabric + simple Forge (MC 1.21.11)",
@@ -108,16 +113,21 @@ final class InstallerGui {
 
 	private JPanel header() {
 		JPanel p = new JPanel(new BorderLayout());
-		p.setBorder(BorderFactory.createEmptyBorder(14, 16, 8, 16));
+		p.setBackground(HEADER_BACKGROUND);
+		p.setBorder(BorderFactory.createCompoundBorder(
+				BorderFactory.createMatteBorder(4, 0, 0, 0, ACCENT),
+				BorderFactory.createEmptyBorder(14, 16, 12, 16)));
 
 		JLabel title = new JLabel("Forbric — unified Fabric + Forge loader");
-		title.setFont(title.getFont().deriveFont(Font.BOLD, 17f));
+		title.setForeground(ACCENT);
+		title.setFont(title.getFont().deriveFont(Font.BOLD, 20f));
 
 		JTextArea intro = new JTextArea(INTRO);
 		intro.setEditable(false);
 		intro.setLineWrap(true);
 		intro.setWrapStyleWord(true);
 		intro.setOpaque(false);
+		intro.setForeground(HEADER_TEXT);
 		intro.setBorder(BorderFactory.createEmptyBorder(8, 0, 0, 0));
 		intro.setFont(intro.getFont().deriveFont(12f));
 
@@ -151,9 +161,13 @@ final class InstallerGui {
 		addRow(p, c, row++, "", autoDownloadBox, null, null);
 
 		log.setEditable(false);
-		log.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 11));
+		log.setBackground(LOG_BACKGROUND);
+		log.setForeground(HEADER_TEXT);
+		log.setCaretColor(ACCENT);
+		log.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 12));
+		log.setMargin(new Insets(10, 12, 10, 12));
 		JScrollPane scroll = new JScrollPane(log);
-		scroll.setBorder(BorderFactory.createTitledBorder("Log"));
+		scroll.setBorder(BorderFactory.createTitledBorder("Installation log"));
 
 		c.gridx = 0;
 		c.gridy = row;
@@ -225,6 +239,7 @@ final class InstallerGui {
 		final boolean autoDownloadBase = autoDownloadBox.isSelected();
 		final String mode = selectedMode;
 
+		installButton.setText("Installing…");
 		installButton.setEnabled(false);
 		log.setText("");
 		// The status-line offset points into the document we just emptied; leaving it set makes the next
@@ -258,6 +273,7 @@ final class InstallerGui {
 
 			@Override
 			protected void done() {
+				installButton.setText("Install");
 				installButton.setEnabled(true);
 				reloadVersions();   // the base version may now exist on disk — refresh the dropdown
 			}

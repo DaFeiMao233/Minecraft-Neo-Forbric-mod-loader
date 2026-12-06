@@ -17,8 +17,10 @@
 package net.forbric.installer.kernel;
 
 import java.awt.BorderLayout;
+import java.awt.Color;
 import java.awt.Component;
 import java.awt.Dimension;
+import java.awt.Font;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Insets;
@@ -46,8 +48,12 @@ import javax.swing.WindowConstants;
 /** The window: pick a game version, a loader version and a directory, then press Install. */
 final class InstallerGui {
 	static final String DEFAULT_VERSION = "26.2";
+	private static final Color HEADER_BACKGROUND = new Color(0x211932);
+	private static final Color ACCENT = new Color(0xC8ADFF);
+	private static final Color HEADER_TEXT = new Color(0xE8DDF9);
+	private static final Color LOG_BACKGROUND = new Color(0x161322);
 
-	private final JFrame frame = new JFrame("Forbric Installer");
+	private final JFrame frame = new JFrame("NeoForbric Installer");
 	private final JComboBox<String> gameVersion = new JComboBox<>(new String[] {DEFAULT_VERSION});
 	private final JComboBox<String> loaderVersion = new JComboBox<>(new String[] {loaderVersion()});
 	private final JTextField directory = new JTextField(Util.defaultMinecraftDir().toString());
@@ -89,9 +95,13 @@ final class InstallerGui {
 	private JPanel header() {
 		JPanel panel = new JPanel();
 		panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
-		panel.setBorder(BorderFactory.createEmptyBorder(12, 12, 0, 12));
+		panel.setBackground(HEADER_BACKGROUND);
+		panel.setBorder(BorderFactory.createCompoundBorder(
+				BorderFactory.createMatteBorder(4, 0, 0, 0, ACCENT),
+				BorderFactory.createEmptyBorder(16, 20, 16, 20)));
 		JLabel title = new JLabel(InstallerText.title());
-		title.setFont(title.getFont().deriveFont(title.getFont().getSize2D() + 3f));
+		title.setForeground(ACCENT);
+		title.setFont(title.getFont().deriveFont(Font.BOLD, 20f));
 		// BoxLayout positions a child by its own alignmentX, and these two did not agree: the title floated
 		// while the paragraph below it sat left, which is why the heading appeared shoved to one side.
 		title.setAlignmentX(Component.LEFT_ALIGNMENT);
@@ -111,7 +121,9 @@ final class InstallerGui {
 		intro.setBorder(null);
 		intro.setFocusable(false);
 		intro.setAlignmentX(Component.LEFT_ALIGNMENT);
-		intro.setFont(title.getFont().deriveFont(title.getFont().getSize2D() - 3f));
+		intro.setForeground(HEADER_TEXT);
+		intro.setFont(intro.getFont().deriveFont(Font.PLAIN, 13f));
+		intro.setRows(3);
 		panel.add(intro);
 		return panel;
 	}
@@ -173,8 +185,15 @@ final class InstallerGui {
 	/** The log, which is the one thing here that should take the leftover space. */
 	private JScrollPane logPane() {
 		log.setEditable(false);
+		log.setBackground(LOG_BACKGROUND);
+		log.setForeground(HEADER_TEXT);
+		log.setCaretColor(ACCENT);
+		log.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 12));
+		log.setMargin(new Insets(10, 12, 10, 12));
 		JScrollPane pane = new JScrollPane(log);
-		pane.setBorder(BorderFactory.createEmptyBorder(0, 12, 0, 12));
+		pane.setBorder(BorderFactory.createCompoundBorder(
+				BorderFactory.createEmptyBorder(0, 12, 0, 12),
+				BorderFactory.createTitledBorder("Installation log")));
 		pane.setPreferredSize(new Dimension(0, 240));
 		return pane;
 	}
@@ -207,6 +226,7 @@ final class InstallerGui {
 	}
 
 	private void runInstall() {
+		install.setText("Installing…");
 		install.setEnabled(false);
 		log.setText("");
 		transientStart = -1;   // the cleared document has no live line in it any more
@@ -220,7 +240,10 @@ final class InstallerGui {
 			try {
 				installFromFields(mcVersion, dirText, artifactText, this::append);
 			} finally {
-				SwingUtilities.invokeLater(() -> install.setEnabled(true));
+				SwingUtilities.invokeLater(() -> {
+					install.setText("Install");
+					install.setEnabled(true);
+				});
 			}
 		}, "forbric-install").start();
 	}

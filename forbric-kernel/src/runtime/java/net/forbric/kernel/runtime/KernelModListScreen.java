@@ -56,11 +56,16 @@ public final class KernelModListScreen extends Screen {
 	private static final int TAG_NEOFORGE = 0xFFE5834C;
 	/** A refused jar's tag (the colour MinecraftForge's rows had while Forbric loaded them). */
 	private static final int TAG_REFUSED = 0xFF8B9BC4;
-	private static final int DIM = 0xFFA0A0A0;
-	private static final int BRIGHT = 0xFFFFFFFF;
+	private static final int DIM = 0xFFB8ACC9;
+	private static final int BRIGHT = 0xFFF4EFFC;
+	private static final int ACCENT = 0xFFC8ADFF;
+	private static final int CHROME = 0xFF211932;
+	private static final int DIVIDER = 0xFF4A3A65;
+	private static final int LIST_PANEL = 0xEA1C1729;
 	/** Panel wash, so mod names stay legible over whatever the world happens to look like behind them. */
-	private static final int PANEL = 0xC0000000;
-	private static final int SELECTED = 0x60FFFFFF;
+	private static final int PANEL = 0xEA161322;
+	private static final int SELECTED = 0xFF40315F;
+	private static final int HOVERED = 0xFF2D2343;
 	/**
 	 * Rows for mods something went wrong with.
 	 *
@@ -126,7 +131,7 @@ public final class KernelModListScreen extends Screen {
 	@Override
 	protected void init() {
 		int listWidth = Math.max(150, Math.min(280, this.width / 3));
-		this.search = new EditBox(this.font, PAD, SEARCH_Y, listWidth - PAD, 18, Component.literal("Search"));
+		this.search = new EditBox(this.font, PAD, SEARCH_Y, listWidth - PAD * 2, 18, Component.literal("Search"));
 		this.search.setHint(Component.literal("Search"));
 		this.search.setResponder(this::rebuild);
 		addRenderableWidget(this.search);
@@ -178,8 +183,13 @@ public final class KernelModListScreen extends Screen {
 	public void extractBackground(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
 		super.extractBackground(g, mouseX, mouseY, partialTick);
 		if (this.list == null) return;
-		g.fill(0, 0, this.list.getWidth(), this.height, PANEL);
-		g.fill(this.list.getWidth() + 1, 0, this.width, this.height, PANEL);
+		int listWidth = this.list.getWidth();
+		g.fill(0, 0, listWidth, this.height, LIST_PANEL);
+		g.fill(listWidth, 0, this.width, this.height, PANEL);
+		g.fill(listWidth, 0, listWidth + 1, this.height, DIVIDER);
+		g.fill(0, 0, this.width, 2, ACCENT);
+		g.fill(0, this.height - 32, this.width, this.height, CHROME);
+		g.fill(0, this.height - 32, this.width, this.height - 31, DIVIDER);
 	}
 
 	@Override
@@ -187,7 +197,7 @@ public final class KernelModListScreen extends Screen {
 		super.extractRenderState(g, mouseX, mouseY, partialTick);
 		framesDrawn++;
 		g.text(this.font, this.title.copy().append(Component.literal(" (" + ModCatalog.all().size() + ")")),
-				PAD, 8, BRIGHT);
+				PAD, 8, ACCENT);
 		g.text(this.font, Component.literal(summary()), PAD, 20, DIM);
 		ModListRows.Row selected = this.list == null || this.list.getSelected() == null
 				? null : this.list.getSelected().row;
@@ -438,8 +448,12 @@ public final class KernelModListScreen extends Screen {
 			int x = getContentX() + indent;
 			int y = getContentY();
 			int width = getContentWidth() - indent;
-			if (KernelModListScreen.this.list.getSelected() == this) {
-				g.fill(x - 2, y - 2, x + width + 2, y + getContentHeight() + 1, SELECTED);
+			boolean selected = KernelModListScreen.this.list.getSelected() == this;
+			if (selected || hovered) {
+				int left = getContentX() - 2;
+				int bottom = y + getContentHeight() + 1;
+				g.fill(left, y - 2, x + width + 2, bottom, selected ? SELECTED : HOVERED);
+				if (selected) g.fill(left, y - 2, left + 2, bottom, ACCENT);
 			}
 			ModCatalog.Entry entry = this.row.entry();
 			boolean broken = entry != null && entry.status() != ModCatalog.Status.OK;
