@@ -24,32 +24,26 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 import net.forbric.kernel.util.Caught;
 import net.forbric.kernel.util.ForbricLog;
 
 /**
- * {@code <gameDir>/forbric-disabled.txt}: jars in {@code mods/} the player has switched off without moving them.
+ * {@code <gameDir>/forbric-disabled.txt}: packages in {@code mods/} switched off by file name.
+ * {@link CrashSuspectOffer} can add a jar to the list with the player's approval.
+ * Blank lines and {@code #} comments are ignored.
  *
- * <p>Taking a jar out of the mods folder is the one fix that always works, and the crash analysis and the load
- * report both end in it. It is also the step players get wrong — the jar goes into a folder nobody remembers, or
- * the wrong one of three builds goes. A line in a text file next to {@code mods/} is reversible by deleting it, and
- * {@link CrashSuspectOffer} can write it on the player's say-so.
- *
- * <p>Parsed like {@code forbric-mods.txt}: blank lines and {@code #} comments (whole-line and trailing) are
- * ignored, and a line that is not a jar file name is warned about and skipped. Nothing here throws: a typo must
- * never be able to stop the game, and an unreadable file switches nothing off.
- *
- * <p>Applied by {@link DuplicateModArbiter}: a listed jar never becomes a claim, and lands in
- * {@code Decision.suppressedJars} but not in its {@code rescueJars}, so every discovery skips it and the class
- * loader never serves a class out of it.
+ * <p>{@link DuplicateModArbiter} applies the jar decisions to native discovery, and
+ * {@link MixedModInventory} reads all matched names before preparing world actions.
  */
 public final class DisabledMods {
 	/** The file name, next to {@code mods/}. */
 	public static final String FILE = "forbric-disabled.txt";
+	private static final Set<String> PACKAGE_EXTENSIONS = Set.of("jar", "zip", "litemod", "phar", "dll", "mini", "mworld");
 
-	/** The jars this boot switched off, by file name, in the order the file lists them. */
+	/** The packages this boot switched off, by file name, in the order the file lists them. */
 	private static volatile List<String> switchedOff = List.of();
 
 	private DisabledMods() {
@@ -66,13 +60,8 @@ public final class DisabledMods {
 	}
 
 	/**
-	 * The jars in {@code modsDir} that {@code <rundir>/forbric-disabled.txt} lists, as {@code toAbsolutePath()} of
-	 * the path the directory listing gives — the same spelling every discovery checks {@code suppressed} with.
-	 * Records them for {@link #switchedOff}.
-	 *
-	 * <p>A listed name with no jar behind it is said once and switches nothing off. Matching is exact first and
-	 * case-insensitive only when that finds a single jar: a player typing {@code Sodium.jar} for
-	 * {@code sodium.jar} meant that jar, on a file system that would open it under either spelling anyway.
+	 * Records every matching package for {@link #switchedOff} and returns the absolute paths of the jars
+	 * for native discovery. Exact names win, with a case-insensitive fallback for a unique match.
 	 */
 	static Set<Path> load(Path rundir, Path modsDir) {
 		switchedOff = List.of();
@@ -88,54 +77,51 @@ public final class DisabledMods {
 		}
 		if (names.isEmpty()) return Set.of();
 
-		List<Path> jars = new ArrayList<>();
+		List<Path> packages = List.of();
 		if (modsDir != null && Files.isDirectory(modsDir)) {
 			try (var entries = Files.list(modsDir)) {
-				jars = entries.filter(p -> p.getFileName().toString().endsWith(".jar")).filter(Files::isRegularFile)
-						.sorted().toList();
+				packages = entries.filter(Files::isRegularFile).sorted().toList();
 			} catch (Throwable t) {
 				Caught.warn(t, "[Forbric/Disabled] could not list %s — nothing is switched off", modsDir);
 				return Set.of();
 			}
 		}
-		Set<Path> disabled = new LinkedHashSet<>();
-		List<String> named = new ArrayList<>();
+		Set<Path> disabledJars = new LinkedHashSet<>();
+		Set<String> named = new LinkedHashSet<>();
 		List<String> absent = new ArrayList<>();
 		for (String name : names) {
-			Path jar = find(jars, name);
-			if (jar == null) {
+			Path pkg = find(packages, name);
+			if (pkg == null) {
 				absent.add(name);
 				continue;
 			}
-			if (disabled.add(jar.toAbsolutePath())) named.add(jar.getFileName().toString());
+			String matchedName = pkg.getFileName().toString();
+			named.add(matchedName);
+			if (matchedName.endsWith(".jar")) disabledJars.add(pkg.toAbsolutePath());
 		}
 		if (!absent.isEmpty()) {
 			ForbricLog.info("[Forbric/Disabled] %s lists %s, which %s not in %s — nothing to switch off there", FILE,
 					String.join(", ", absent), absent.size() == 1 ? "is" : "are", modsDir);
 		}
 		if (!named.isEmpty()) {
-			ForbricLog.info("[Forbric/Disabled] %s switches off %d jar(s): %s", FILE, named.size(), String.join(", ", named));
+			ForbricLog.info("[Forbric/Disabled] %s switches off %d package(s): %s", FILE, named.size(), String.join(", ", named));
 		}
 		switchedOff = List.copyOf(named);
-		return Set.copyOf(disabled);
+		return Set.copyOf(disabledJars);
 	}
 
-	private static Path find(List<Path> jars, String name) {
-		for (Path jar : jars) if (jar.getFileName().toString().equals(name)) return jar;
+	private static Path find(List<Path> packages, String name) {
+		for (Path pkg : packages) if (pkg.getFileName().toString().equals(name)) return pkg;
 		Path only = null;
-		for (Path jar : jars) {
-			if (!jar.getFileName().toString().equalsIgnoreCase(name)) continue;
+		for (Path pkg : packages) {
+			if (!pkg.getFileName().toString().equalsIgnoreCase(name)) continue;
 			if (only != null) return null;
-			only = jar;
+			only = pkg;
 		}
 		return only;
 	}
 
-	/**
-	 * The jar file names {@code lines} lists, in order, duplicates dropped. A line that is not a bare
-	 * {@code something.jar} — a path, a mod id, a name without the extension — is warned about and skipped: the
-	 * file says which jars, and guessing which jar a mod id meant would switch off the wrong one.
-	 */
+	/** Parses unique bare package file names in the order they appear. */
 	static List<String> parse(List<String> lines) {
 		Set<String> names = new LinkedHashSet<>();
 		int lineNo = 0;
@@ -144,9 +130,10 @@ public final class DisabledMods {
 			int hash = raw.indexOf('#');
 			String line = (hash >= 0 ? raw.substring(0, hash) : raw).strip();
 			if (line.isEmpty()) continue;
-			if (line.contains("/") || line.contains("\\") || !line.toLowerCase(java.util.Locale.ROOT).endsWith(".jar")
-					|| line.length() == ".jar".length()) {
-				ForbricLog.warn("[Forbric/Disabled] %s line %d: expected the file name of a jar in the mods folder, "
+			int dot = line.lastIndexOf('.');
+			if (line.contains("/") || line.contains("\\") || line.contains(":") || dot <= 0
+					|| !PACKAGE_EXTENSIONS.contains(line.substring(dot + 1).toLowerCase(Locale.ROOT))) {
+				ForbricLog.warn("[Forbric/Disabled] %s line %d: expected a package file name from the mods folder, "
 						+ "e.g. some-mod-1.0.jar, got '%s' — skipped", FILE, lineNo, line);
 				continue;
 			}
@@ -184,14 +171,14 @@ public final class DisabledMods {
 
 	/** The comment a new file starts with, in the system language. */
 	static List<String> header() {
-		if ("zh".equalsIgnoreCase(java.util.Locale.getDefault().getLanguage())) {
+		if ("zh".equalsIgnoreCase(Locale.getDefault().getLanguage())) {
 			return List.of(
-					"# 这里列出的 jar 文件留在 mods 文件夹里，但 Forbric 不会加载它们。",
+					"# 这里列出的模组包留在 mods 文件夹里，但 Forbric 不会加载它们。",
 					"# 一行写一个文件名。想重新启用哪个，就把它那一行删掉。",
 					"");
 		}
 		return List.of(
-				"# The jars listed here stay in your mods folder, but Forbric does not load them.",
+				"# The packages listed here stay in your mods folder, but Forbric does not load them.",
 				"# One file name per line. Delete a line to turn that mod back on.",
 				"");
 	}

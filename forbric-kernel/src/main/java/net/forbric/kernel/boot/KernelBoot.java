@@ -218,8 +218,9 @@ public final class KernelBoot {
 		// same content twice. Decide once here; both discoveries below skip the losers.
 		// Pre-scan every declared nested candidate before either discovery discards a root. The later
 		// arbitrateNested call verifies physical files against this same decision; it does not choose again.
+		Path modsDir = gameDir.resolve("mods");
 		DuplicateModArbiter.Decision topLevelDupes =
-				DuplicateModArbiter.arbitrate(gameDir.resolve("mods"), side.envType, gameVersion);
+				DuplicateModArbiter.arbitrate(modsDir, side.envType, gameVersion);
 
 		// Forge/NeoForge mod jars (Mojmap-compiled like the base → load directly, no remap), plus the
 		// libraries they nest at META-INF/jarjar/ — see extractForgeFamilyJarJar.
@@ -298,15 +299,18 @@ public final class KernelBoot {
 		// registered: every mod adding blocks to a block entity type got a ClassCastException from NeoForge itself
 		// (tofucraft on the popular pack). The genuine loader registers it like any mod's.
 		forgeMixinDecls.addAll(discoverForgeMixinConfigs(runtimeJars, "runtime jar"));
+		MixedModInventory mixedMods = MixedModInventory.install(modsDir, java.util.Set.copyOf(DisabledMods.switchedOff()));
 		// Every jar has been read and has an owner. A manifest that could not be read cost that jar alone; say
 		// which, at the same weight as any other mod that did not load (see MetadataFailures).
 		// A refused MinecraftForge jar is recorded the same way: installed in mods/, a required loss; bundled, a note;
 		// switched off by the player, nothing; supplied by the NeoForge or Fabric build of the same mod beside it, a note.
 		// A finding asks which family loads a jar: none for a library, and none for a refused jar, whose refusal it
 		// reports on its own.
+		// A world bridge has its own startup actions and reports their results separately from native loading.
 		net.forbric.kernel.discovery.MetadataFailures.recordFindings(
 				jar -> MultiLoaderArbiter.claimOf(jar) instanceof JarClaim.Owned loads ? loads.ecosystem() : null,
-				runtimeJars, gameDir.resolve("mods"), topLevelDupes::suppressed, DuplicateModArbiter::loadedClaimant);
+				runtimeJars, modsDir, jar -> topLevelDupes.suppressed(jar) || mixedMods.isBridged(jar),
+				DuplicateModArbiter::loadedClaimant);
 
 		// Game-side bundled libraries (MixinExtras) and the kernel's own runtime jar. The latter also carries
 		// the kernel's client assets -- the Mods button's icon lives in it -- so its extracted path is handed to

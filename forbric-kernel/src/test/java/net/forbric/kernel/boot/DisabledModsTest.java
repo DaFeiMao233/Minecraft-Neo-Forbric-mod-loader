@@ -128,6 +128,23 @@ class DisabledModsTest {
 	}
 
 	@Test
+	void theSameFileDisablesWorldBridgesForNonJarPackages() throws Exception {
+		Path mods = Files.createDirectories(rundir.resolve("mods"));
+		Path plugin = jar(mods.resolve("bedrock.phar"), "plugin.yml", "name: Rooms");
+		Files.writeString(mods.resolve("bedrock.phar.forbric-world.json"),
+				"{\"schemaVersion\":1,\"onWorldReady\":[\"say world ready\"]}");
+		assertTrue(MixedModInventory.scan(mods, path -> false).isBridged(plugin));
+		Files.writeString(rundir.resolve(DisabledMods.FILE), "Bedrock.PHAR\n");
+
+		DuplicateModArbiter.arbitrate(mods, EnvType.SERVER);
+		assertEquals(List.of("bedrock.phar"), DisabledMods.switchedOff());
+		var inventory = MixedModInventory.scan(mods,
+				path -> DisabledMods.switchedOff().contains(path.getFileName().toString()));
+		assertEquals(MixedModInventory.Status.DISABLED, inventory.packages().get(0).status());
+		assertTrue(inventory.activateWorld(command -> { throw new AssertionError(command); }).isEmpty());
+	}
+
+	@Test
 	void theOffSwitchStillHonoursTheFileAndPublishesItForTheSeeder() throws Exception {
 		Path mods = Files.createDirectories(rundir.resolve("mods"));
 		Path neoOff = neoJar(mods, "neo-off.jar", "neooff");
@@ -205,7 +222,7 @@ class DisabledModsTest {
 		Locale.setDefault(Locale.ENGLISH);
 		DisabledMods.append(rundir, List.of("a.jar", "b.jar"), "2026-10-03: first");
 		String first = Files.readString(rundir.resolve(DisabledMods.FILE));
-		assertTrue(first.startsWith("# The jars listed here stay in your mods folder"), first);
+		assertTrue(first.startsWith("# The packages listed here stay in your mods folder"), first);
 		assertTrue(first.contains("# 2026-10-03: first\na.jar\nb.jar\n"), first);
 
 		Files.writeString(rundir.resolve(DisabledMods.FILE), first + "mine.jar # the player's own line");
@@ -311,9 +328,9 @@ class DisabledModsTest {
 
 		String zh = Files.readString(zhDir.resolve(DisabledMods.FILE));
 		String en = Files.readString(enDir.resolve(DisabledMods.FILE));
-		assertTrue(zh.startsWith("# 这里列出的 jar 文件留在 mods 文件夹里，但 Forbric 不会加载它们。\n"), zh);
+		assertTrue(zh.startsWith("# 这里列出的模组包留在 mods 文件夹里，但 Forbric 不会加载它们。\n"), zh);
 		assertTrue(zh.contains("# 一行写一个文件名。想重新启用哪个，就把它那一行删掉。\n"), zh);
-		assertTrue(en.startsWith("# The jars listed here stay in your mods folder, but Forbric does not load them.\n"), en);
+		assertTrue(en.startsWith("# The packages listed here stay in your mods folder, but Forbric does not load them.\n"), en);
 		assertEquals(DisabledMods.parse(zh.lines().toList()), DisabledMods.parse(en.lines().toList()));
 		assertEquals(List.of("a.jar"), DisabledMods.parse(zh.lines().toList()));
 	}

@@ -156,6 +156,21 @@ class MinecraftForgeRefusalTest {
 		assertTrue(Files.readString(file).contains("not loaded: Forbric no longer supports MinecraftForge"), Files.readString(file));
 	}
 
+	@Test void worldBridgeDoesNotRequireNativeForgeButAnUnbridgedJarStillDoes() throws Exception {
+		Path unbridged = jar(mods.resolve("other-forge.jar"), new String[][] {
+				{"META-INF/mods.toml", toml("otherforge", "Other Forge", "forge")}},
+				"example/OtherForge.class", mod("example/OtherForge", "Lnet/minecraftforge/fml/common/Mod;", "otherforge"));
+		Files.writeString(forgeOnly.resolveSibling(forgeOnly.getFileName() + ".forbric-world.json"),
+				"{\"schemaVersion\":1,\"onWorldReady\":[\"say world ready\"]}");
+		MixedModInventory inventory = MixedModInventory.scan(mods, jar -> false);
+
+		ForbricModDiscoverer discoverer = new ForbricModDiscoverer();
+		assertEquals(List.of(), discoverer.discoverJar(forgeOnly));
+		assertEquals(List.of(), discoverer.discoverJar(unbridged));
+		MetadataFailures.recordFindings(MultiLoaderArbiter::ownerOf, List.of(), mods, inventory::isBridged);
+		assertEquals(List.of(unbridged), MetadataFailures.lost().stream().map(MetadataFailures.Lost::jar).toList());
+	}
+
 	@Test void theFindingSpeaksChineseToAChinesePlayer() throws Exception {
 		new ForbricModDiscoverer().discoverJar(forgeOnly);
 		System.setProperty(DialogLang.SWITCH, "zh_cn");
@@ -269,6 +284,13 @@ class MinecraftForgeRefusalTest {
 		assertFalse(classpath.contains(fake.toAbsolutePath().normalize()), classpath.toString());
 		assertTrue(classpath.contains(universal.toAbsolutePath().normalize()), "the universal jar still loads as Fabric: "
 				+ classpath);
+
+		String actions = "{\"schemaVersion\":1,\"onWorldReady\":[\"say world ready\"]}";
+		Files.writeString(fake.resolveSibling(fake.getFileName() + ".forbric-world.json"), actions);
+		Files.writeString(universal.resolveSibling(universal.getFileName() + ".forbric-world.json"), actions);
+		MixedModInventory inventory = MixedModInventory.scan(mods, path -> false);
+		assertTrue(inventory.isBridged(fake), "a rejected native half can still use its declared world actions");
+		assertFalse(inventory.isBridged(universal), "a working Fabric half keeps its native path");
 	}
 
 	@Test void minecraftForgeInThePreferenceIsIgnored() throws Exception {

@@ -18,7 +18,9 @@ package net.forbric.kernel.runtime;
 
 import java.util.function.Consumer;
 
+import net.forbric.kernel.boot.MixedModInventory;
 import net.forbric.kernel.util.Caught;
+import net.forbric.kernel.util.ForbricLog;
 import net.minecraft.server.MinecraftServer;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.IEventBus;
@@ -84,10 +86,28 @@ public final class KernelServerDuties {
 			net.forbric.kernel.boot.KernelLoadReport.write();
 			if (!net.forbric.kernel.boot.KernelFabricEcosystem.physicalSide().isClient()
 					&& !net.forbric.kernel.ui.CompatibilityDecision.check(false)) {
-				net.forbric.kernel.util.ForbricLog.error("[Forbric/Compatibility] FATAL: a required feature failed during world loading; stopping the server normally");
+				ForbricLog.error("[Forbric/Compatibility] FATAL: a required feature failed during world loading; stopping the server normally");
 				server.halt(false);
+				return;
 			}
+			activateMixedMods(server);
 		});
+	}
+
+	private static void activateMixedMods(MinecraftServer server) {
+		for (MixedModInventory.Activation result : MixedModInventory.active().activateWorld(command -> {
+			boolean[] successful = {false};
+			var source = server.createCommandSourceStack().withCallback((success, value) -> successful[0] |= success);
+			server.getCommands().performPrefixedCommand(source, command);
+			if (!successful[0]) throw new IllegalStateException("server command reported no success");
+		})) {
+			ForbricLog.info("[Forbric/MixedMods] %s: %d world-start command(s) applied, %d failed",
+					result.path().getFileName(), result.applied(), result.failures().size());
+			for (MixedModInventory.Failure failure : result.failures()) {
+				ForbricLog.warn("[Forbric/MixedMods] %s command %d: %s", result.path().getFileName(),
+						failure.commandIndex(), failure.detail());
+			}
+		}
 	}
 
 	/** {@link #installStartedDuties(Object)} with the kernel's own work handed in, so a test can see it run. */
