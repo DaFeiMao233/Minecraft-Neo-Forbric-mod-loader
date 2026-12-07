@@ -21,6 +21,7 @@ import java.util.function.Function;
 
 import net.forbric.kernel.boot.MixedModInventory.Activation;
 import net.forbric.kernel.boot.MixedModInventory.Failure;
+import net.forbric.kernel.boot.WorldBridgeManifest.Action;
 import net.forbric.kernel.boot.WorldBridgeManifest.Hook;
 import net.forbric.kernel.util.Caught;
 
@@ -28,6 +29,12 @@ public final class MixedModSession {
 	private static final int TICK_COMMAND_BUDGET = 256;
 
 	public record Row(Path path, String id, String blockedBy, long applied, long failed, String lastError) { }
+
+	public record BlockContext(String id, Map<String, String> properties) {
+		public BlockContext {
+			properties = Map.copyOf(properties);
+		}
+	}
 
 	record Binding(Path path, WorldBridgeManifest manifest) { }
 
@@ -54,8 +61,8 @@ public final class MixedModSession {
 			return binding.manifest().id();
 		}
 
-		List<String> commands(Hook hook) {
-			return binding.manifest().commands(hook);
+		List<Action> actions(Hook hook) {
+			return binding.manifest().actions(hook);
 		}
 
 		void block(String reason) {
@@ -80,7 +87,7 @@ public final class MixedModSession {
 		List<Pack> order = orderPacks(nativeMods);
 		for (Hook hook : Hook.values()) {
 			if (hook == Hook.TICK) continue;
-			List<Pack> listening = order.stream().filter(pack -> !pack.commands(hook).isEmpty()).toList();
+			List<Pack> listening = order.stream().filter(pack -> !pack.actions(hook).isEmpty()).toList();
 			listeners.put(hook, hook == Hook.STOP ? listening.reversed() : listening);
 		}
 		for (int i = 0; i < order.size(); i++) {
@@ -108,6 +115,22 @@ public final class MixedModSession {
 		if (state == State.RUNNING && players.remove(player)) dispatch(Hook.LEAVE, execute);
 	}
 
+	public void playerRespawned(Consumer<String> execute) {
+		if (state == State.RUNNING) dispatch(Hook.RESPAWN, execute);
+	}
+
+	public void blockPlaced(BlockContext block, Consumer<String> execute) {
+		if (state == State.RUNNING) dispatch(Hook.BLOCK_PLACE, block, execute);
+	}
+
+	public void blockBroken(BlockContext block, Consumer<String> execute) {
+		if (state == State.RUNNING) dispatch(Hook.BLOCK_BREAK, block, execute);
+	}
+
+	public void blockUsed(BlockContext block, Consumer<String> execute) {
+		if (state == State.RUNNING) dispatch(Hook.BLOCK_USE, block, execute);
+	}
+
 	public void tick(Consumer<String> execute) {
 		if (state != State.RUNNING || schedule.isEmpty()) return;
 		tick++;
@@ -118,11 +141,11 @@ public final class MixedModSession {
 			Scheduled prerequisite;
 			while ((prerequisite = pendingPrerequisite(next)) != null) next = prerequisite;
 			Pack pack = next.pack();
-			int commands = pack.commands(Hook.TICK).size();
+			int commands = pack.actions(Hook.TICK).size();
 			if (commands > budget) return;
 			schedule.remove(next);
 			pack.scheduled = null;
-			run(pack, Hook.TICK, execute);
+			run(pack, Hook.TICK, null, execute);
 			pack.lastTick = tick;
 			budget -= commands;
 			if (state != State.RUNNING) return;
@@ -193,18 +216,24 @@ public final class MixedModSession {
 	}
 
 	private List<Activation> dispatch(Hook hook, Consumer<String> execute) {
+		return dispatch(hook, null, execute);
+	}
+
+	private List<Activation> dispatch(Hook hook, BlockContext block, Consumer<String> execute) {
 		var results = new ArrayList<Activation>();
-		for (Pack pack : listeners.get(hook)) results.add(run(pack, hook, execute));
+		for (Pack pack : listeners.get(hook)) results.add(run(pack, hook, block, execute));
 		return List.copyOf(results);
 	}
 
-	private Activation run(Pack pack, Hook hook, Consumer<String> execute) {
-		var commands = pack.commands(hook);
+	private Activation run(Pack pack, Hook hook, BlockContext block, Consumer<String> execute) {
+		List<Action> actions = pack.actions(hook);
 		int applied = 0;
 		List<Failure> failures = new ArrayList<>();
-		for (int i = 0; i < commands.size(); i++) {
+		for (int i = 0; i < actions.size(); i++) {
+			Action action = actions.get(i);
+			if (!action.appliesTo(block)) continue;
 			try {
-				execute.accept(commands.get(i));
+				execute.accept(action.command());
 				applied++;
 			} catch (RuntimeException e) {
 				Caught.expected(e);
@@ -216,7 +245,7 @@ public final class MixedModSession {
 		}
 		pack.applied += applied;
 		pack.failed += failures.size();
-		revision++;
+		if (applied != 0 || !failures.isEmpty()) revision++;
 		return new Activation(pack.binding.path(), applied, failures);
 	}
 

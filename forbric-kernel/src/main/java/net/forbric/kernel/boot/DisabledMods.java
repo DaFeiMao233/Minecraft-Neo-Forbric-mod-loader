@@ -41,7 +41,7 @@ import net.forbric.kernel.util.ForbricLog;
 public final class DisabledMods {
 	/** The file name, next to {@code mods/}. */
 	public static final String FILE = "forbric-disabled.txt";
-	private static final Set<String> PACKAGE_EXTENSIONS = Set.of("jar", "zip", "litemod", "phar", "dll", "mini", "mworld");
+	private static final Set<String> PACKAGE_EXTENSIONS = Set.of("jar", "zip", "litemod", "phar", "dll", "mini", "mworld", "mplugin");
 
 	/** The packages this boot switched off, by file name, in the order the file lists them. */
 	private static volatile List<String> switchedOff = List.of();

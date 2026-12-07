@@ -4,7 +4,7 @@
 
 Install NeoForbric once to load mods, plugins, and add-ons from different ecosystems in a single Minecraft instance.
 
-Put **every** file in **one** `mods/` folder. Mix Fabric, Forge, NeoForge, Quilt, LiteLoader, and Rift mods with Bukkit plugins, PocketMine `.phar` files, LeviLamina `.dll` files, and Mini World add-ons. NeoForbric opens each file, identifies its type, and loads it. The mods, plugins, and add-ons all run together in **the same world**.
+Put **every** file in **one** `mods/` folder. Mix Fabric, Forge, NeoForge, Quilt, LiteLoader, and Rift mods with Bukkit plugins, PocketMine `.phar` files, LeviLamina `.dll` files, and Mini World add-ons and plugin packs. NeoForbric opens each file, identifies its type, and loads it. The mods, plugins, and add-ons all run together in **the same world**.
 
 ## Install NeoForbric
 
@@ -59,6 +59,140 @@ Put `forbric-world.json` at the root of an archive or place a matching file alon
 `requires` accepts another bridge's `id`, `fabric:<modid>`, or `neoforge:<modid>`. This includes aliases a Fabric mod declares through `provides`. `loadAfter` orders bridges that are ready to run. In player hooks, `@s` refers to the player. At shutdown, the bridge runs `onPlayerLeave` for players still online before running `onWorldStop`.
 
 Archives can reference packaged command files with an action such as `{"function":"functions/setup.mcfunction"}`. Bridges share a budget of 256 scheduled commands per server tick. Batches that exceed the remaining budget wait for a later tick. Existing `schemaVersion: 1` world-start manifests still work.
+
+## Mini World add-ons and plugin packs
+
+NeoForbric reads each package's mapping manifest, resolves resource aliases to Minecraft IDs, and translates events and actions into server commands in the current Minecraft world. Add-ons configure map interactions, blocks, and creatures. Plugin packs can group features such as greetings, scoring, and teleportation into ordered modules and share a world and dependencies with Fabric, NeoForge, and other bridge packages. When porting a package, use the manifest to describe behavior and supply textures, models, audio, and structure data through Minecraft resource packs, data packs, or mods.
+
+### Package discovery and manifest selection
+
+| Package | Manifest at ZIP root | Sidecar example | Detected format |
+| --- | --- | --- | --- |
+| Add-on | `miniworld.addon.json` | `garden.mworld.miniworld.addon.json` | `MINIWORLD`. `.mini` and `.mworld` are filename hints. |
+| Plugin pack | `miniworld.plugin.json` | `visitors.mplugin.miniworld.plugin.json` | `MINIWORLD_PLUGIN`. `.mplugin` is a NeoForbric naming convention. |
+
+Put the package and its sidecar in `mods/`. ZIP archives can use `.zip` or one of the package suffixes above. Original files can keep their names and use `<full filename>.miniworld.addon.json` or `<full filename>.miniworld.plugin.json` alongside them. A sidecar applies to its matching file and has no standalone entry.
+
+Fabric and NeoForge candidates go through native discovery. For other packages, NeoForbric checks the `forbric-world.json` sidecar, the embedded `forbric-world.json`, the Mini World sidecar, and the embedded Mini World manifest, in that order. Both Mini World manifests at the selected priority produce `UNREADABLE`. A package identified by its suffix alone shows `ADAPTER_REQUIRED` until a mapping manifest is available.
+
+### Manifest and resource mappings
+
+Both manifests use `schemaVersion: 1` and a unique package `id`. IDs start with a lowercase letter, are up to 64 characters long, and allow lowercase letters, digits, `_`, `.`, and `-`. `requires` accepts other bridge IDs, `fabric:<modid>`, and `neoforge:<modid>`. `loadAfter` orders bridges that are ready to run.
+
+`mappings` groups aliases by resource type. An action can use an alias, a non-negative numeric ID, or a direct `namespace:path`. Numeric ID `101` looks up the JSON key `"101"`. The target resource must be present in Minecraft, an installed data pack, or a loaded mod.
+
+| Mapping group | Minecraft target example | Used for |
+| --- | --- | --- |
+| `blocks` | `minecraft:oak_log[axis=y]` | Placement, filling, block conditions |
+| `items` | `minecraft:bread` | Giving and clearing items |
+| `entities` | `minecraft:villager` | Summoning entities |
+| `effects` | `minecraft:speed` | Applying and clearing effects |
+| `sounds` | `minecraft:block.bell.use` | Playing sounds |
+| `particles` | `minecraft:end_rod` | Spawning particles |
+| `recipes` | `minecraft:torch` | Unlocking recipes |
+| `structures` | `village:hut` | Placing structure templates |
+| `dimensions` | `minecraft:overworld` | Selecting an action's dimension |
+
+A plugin pack's `plugins` array contains 1 to 32 modules. Each module has a unique `id`, optional `mappings` and `events`, and inherits the package's aliases. A module override applies to the same alias in the same resource group and only within that module. Each event runs the root actions followed by modules in declaration order. `Game.End` runs modules in reverse order followed by the root actions. Dependencies and command limits apply to the package as a whole.
+
+### Event mappings
+
+| Mini World manifest key | World bridge key | Execution context |
+| --- | --- | --- |
+| `Game.Start` | `onWorldReady` | Server world is ready |
+| `Game.End` | `onWorldStop` | Server is stopping, after leave actions for online players |
+| `Game.AnyPlayer.EnterGame`, `Player.EnterGame` | `onPlayerJoin` | A player joins, with that player as `@s` |
+| `Game.AnyPlayer.LeaveGame`, `Player.LeaveGame` | `onPlayerLeave` | A player leaves, with that player as `@s` |
+| `Game.RunTime` | `onTick` | At a specified server tick interval |
+| `Player.Revive` | `onPlayerRespawn` | A player respawns, with that player as `@s` |
+| `Block.PlaceBy` | `onBlockPlace` | A player places a block, with the origin at the event block's center |
+| `Block.DestroyBy` | `onBlockBreak` | Before a player breaks a block, with the origin at the event block's center |
+| `Player.ClickBlock` | `onBlockUse` | A player right-clicks a block with the main hand, with the origin at the event block's center |
+
+Event names are case-sensitive. Use one alias per join or leave event in each root manifest or module. Events contain arrays of actions. `Game.RunTime` uses `{"every":200,"actions":[...]}` and accepts an interval of 1 to 72,000 game ticks. All timers in one package share an interval. The instance-wide budget is 256 scheduled commands per tick.
+
+In block events, `@s` is the player who triggered the event. `ifBlock` matches the block ID and state captured by the event and skips the action when they do not match. `dimension` switches the action's dimension with `execute in` while the condition uses the original event block. `Block.DestroyBy` runs before vanilla removes the block, so a write to the same position may be overwritten by the break operation.
+
+`at`, `from`, and `to` accept triplets of absolute numbers, relative `~` coordinates, or three local `^` coordinates. Absolute coordinates must be integers for block placement, removal, filling, and placing structure templates. Other coordinates can be fractional. Actions with a `target` accept `self`, `all`, or `nearest`, which map to `@s`, `@a`, and `@p`. Player and block events default to `self`. World and timer events default to `all`.
+
+### Action mappings
+
+| `action` | Fields | Minecraft command |
+| --- | --- | --- |
+| `setBlock` | `block`, `at` | `setblock` |
+| `removeBlock` | `at` | `setblock` with `minecraft:air` |
+| `fillBlocks` | `block`, `from`, `to` | `fill` |
+| `spawnEntity` | `entity`, `at` | `summon` |
+| `loadStructure` | `structure`, `at` | `place template` |
+| `giveItem` | `item`, optional `target` and `count`, 1 by default, range 1–1,024 | `give` |
+| `clearItem` | `item`, optional `target` and `count`. Omit count to clear all matching items. | `clear` |
+| `applyEffect` | `effect`, optional `target`, `seconds`, and `amplifier`. Defaults to 30 seconds and amplifier 0. | `effect give` |
+| `clearEffect` | `effect`, optional `target` | `effect clear` |
+| `unlockRecipe` | `recipe`, optional `target` | `recipe give` |
+| `playSound` | `sound`, optional `target` and `at`. Uses the current origin by default. | `playsound` on the `master` channel |
+| `particle` | `particle`, `at`, optional `count`, 1 by default, range 1–1,024 | `particle` |
+| `teleport` | `at`, optional `target` | `tp` |
+| `setWeather` | `weather`, one of `clear`, `rain`, and `thunder` | `weather` |
+| `setTime` | `time`, a non-negative tick count or `day`, `noon`, `night`, or `midnight` | `time set` |
+| `createScore` | `objective` | `scoreboard objectives add`, type `dummy` |
+| `removeScore` | `objective` | `scoreboard objectives remove` |
+| `setScore` | `objective`, integer `value`, optional `target` | `scoreboard players set` |
+| `addScore` | `objective`, non-negative integer `value`, optional `target` | `scoreboard players add` |
+| `addTag` | `tag`, optional `target` | `tag … add` |
+| `removeTag` | `tag`, optional `target` | `tag … remove` |
+| `message` | `text`, optional `target` | `tellraw` with a JSON text component |
+| `broadcast` | `text` | `tellraw @a` |
+| `title` | `text`, optional `target` | `title … title` |
+| `function` | `path`, a relative `.mcfunction` path inside the archive | Expands commands in file order, skipping comments and blank lines |
+
+Use UTF-8 manifests up to 16 KiB. Packaged command files can be up to 64 KiB, and paths cannot use `..` to leave the archive. The root and its modules can expand to at most 64 commands per event, with a maximum of 1,024 characters per command. Port existing Lua behavior to the actions above or to a packaged `.mcfunction`. A validation error prevents the entire package from loading and appears in **Packages**.
+
+### Example
+
+Save this manifest as `garden.mworld.miniworld.addon.json` next to `garden.mworld`. It places a gold block at world start and displays a message when the player right-clicks that block with the main hand.
+
+```json
+{
+  "schemaVersion": 1,
+  "id": "garden",
+  "mappings": {
+    "blocks": {"101": "minecraft:gold_block"},
+    "dimensions": {"surface": "minecraft:overworld"}
+  },
+  "events": {
+    "Game.Start": [
+      {"action": "setBlock", "block": 101, "at": [8, 64, 10], "dimension": "surface"}
+    ],
+    "Player.ClickBlock": [
+      {"action": "message", "ifBlock": 101, "text": "You found the garden entrance"}
+    ]
+  }
+}
+```
+
+Put this manifest at the root of the `visitors.mplugin` ZIP as `miniworld.plugin.json`. `visitors` loads after `garden`. The welcome module uses the package's bread mapping and the tour module uses its own apple mapping.
+
+```json
+{
+  "schemaVersion": 1,
+  "id": "visitors",
+  "requires": ["garden"],
+  "mappings": {"items": {"snack": "minecraft:bread"}},
+  "plugins": [
+    {
+      "id": "welcome",
+      "events": {"Player.EnterGame": [{"action": "giveItem", "item": "snack", "count": 2}]}
+    },
+    {
+      "id": "tour",
+      "mappings": {"items": {"snack": "minecraft:apple"}},
+      "events": {"Player.EnterGame": [{"action": "giveItem", "item": "snack"}]}
+    }
+  ]
+}
+```
+
+Both packages share one Minecraft world. Open **Mods (Forbric) → Packages** to see their format, dependencies, and command outcomes. To disable a package on the next launch, list its filename in `forbric-disabled.txt` or add `.disabled` to its filename.
 
 ## Check what loaded
 

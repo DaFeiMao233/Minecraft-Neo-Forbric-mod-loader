@@ -38,6 +38,7 @@ import java.util.zip.ZipFile;
 import net.forbric.api.DiscoveredMod;
 import net.forbric.api.ModCatalog;
 import net.forbric.api.ModPresence;
+import net.forbric.kernel.boot.MiniWorldBridge.Format;
 import net.forbric.kernel.boot.WorldBridgeManifest.Hook;
 import net.forbric.kernel.discovery.ForbricModDiscoverer;
 import net.forbric.kernel.util.Caught;
@@ -53,7 +54,7 @@ public final class MixedModInventory {
 	private static volatile MixedModInventory active = EMPTY;
 
 	public enum Kind {
-		FABRIC, NEOFORGE, FORGE, QUILT, LITELOADER, RIFT, BUKKIT, POCKETMINE, LEVILAMINA, MINIWORLD
+		FABRIC, NEOFORGE, FORGE, QUILT, LITELOADER, RIFT, BUKKIT, POCKETMINE, LEVILAMINA, MINIWORLD, MINIWORLD_PLUGIN
 	}
 
 	public enum Status {
@@ -133,7 +134,7 @@ public final class MixedModInventory {
 		if (!Files.isDirectory(modsDir)) return new MixedModInventory(modsDir, List.of());
 		try (var files = Files.list(modsDir)) {
 			return new MixedModInventory(modsDir, files.filter(Files::isRegularFile)
-					.filter(path -> !lowerName(path).endsWith(WORLD_SUFFIX)).sorted()
+					.filter(path -> !isBridgeDescriptor(lowerName(path))).sorted()
 					.map(path -> inspect(path, disabled.test(path))).toList());
 		} catch (UncheckedIOException e) {
 			throw e.getCause();
@@ -213,6 +214,8 @@ public final class MixedModInventory {
 			return finding(path, List.of(), Status.DISABLED, "switched off by file name");
 		}
 		Set<Kind> kinds = new LinkedHashSet<>();
+		if (name.endsWith(".mini") || name.endsWith(".mworld")) kinds.add(Kind.MINIWORLD);
+		if (name.endsWith(".mplugin")) kinds.add(Kind.MINIWORLD_PLUGIN);
 		try {
 			byte[] head;
 			try (InputStream input = Files.newInputStream(path)) {
@@ -226,7 +229,6 @@ public final class MixedModInventory {
 			}
 			if (name.endsWith(".phar") && isPhar(head)) kinds.add(Kind.POCKETMINE);
 			if (name.endsWith(".dll") && isPeDll(path, head)) kinds.add(Kind.LEVILAMINA);
-			if (miniWorldName(name)) kinds.add(Kind.MINIWORLD);
 			return prepare(path, kinds, null);
 		} catch (IOException | IllegalArgumentException e) {
 			Caught.expected(e);
@@ -238,8 +240,12 @@ public final class MixedModInventory {
 		return path.getFileName().toString().toLowerCase(Locale.ROOT);
 	}
 
-	private static boolean miniWorldName(String name) {
-		return name.endsWith(".mini") || name.endsWith(".mworld");
+	private static boolean isBridgeDescriptor(String name) {
+		if (name.equals(WORLD_MANIFEST) || name.endsWith(WORLD_SUFFIX)) return true;
+		for (Format format : Format.values()) {
+			if (name.equals(format.descriptor) || name.endsWith(format.suffix)) return true;
+		}
+		return false;
 	}
 
 	private static boolean isZip(byte[] head) {
@@ -279,7 +285,6 @@ public final class MixedModInventory {
 		if (has(zip, "mcmod.info") && !kinds.contains(Kind.LITELOADER)) kinds.add(Kind.FORGE);
 		if (has(zip, "riftmod.json")) kinds.add(Kind.RIFT);
 		if (has(zip, "plugin.yml") || has(zip, "paper-plugin.yml")) kinds.add(Kind.BUKKIT);
-		if (has(zip, "miniworld.addon.json") || miniWorldName(name)) kinds.add(Kind.MINIWORLD);
 	}
 
 	private static boolean has(ZipFile zip, String name) {
@@ -288,6 +293,14 @@ public final class MixedModInventory {
 	}
 
 	private static Entry prepare(Path path, Set<Kind> kinds, ZipFile zip) throws IOException {
+		Path addonSidecar = path.resolveSibling(path.getFileName() + Format.ADDON.suffix);
+		Path pluginSidecar = path.resolveSibling(path.getFileName() + Format.PLUGIN.suffix);
+		boolean sideAddon = Files.isRegularFile(addonSidecar);
+		boolean sidePlugin = Files.isRegularFile(pluginSidecar);
+		boolean zipAddon = zip != null && has(zip, Format.ADDON.descriptor);
+		boolean zipPlugin = zip != null && has(zip, Format.PLUGIN.descriptor);
+		if (sideAddon || zipAddon) kinds.add(Kind.MINIWORLD);
+		if (sidePlugin || zipPlugin) kinds.add(Kind.MINIWORLD_PLUGIN);
 		List<Kind> detected = List.copyOf(kinds);
 		if (detected.isEmpty()) {
 			return finding(path, detected, Status.UNKNOWN, "no known format marker");
@@ -298,6 +311,7 @@ public final class MixedModInventory {
 		}
 		Path sidecar = path.resolveSibling(path.getFileName() + WORLD_SUFFIX);
 		WorldBridgeManifest manifest;
+		boolean miniWorld = false;
 		if (Files.isRegularFile(sidecar)) {
 			try (InputStream input = Files.newInputStream(sidecar)) {
 				manifest = WorldBridgeManifest.read(input, zip);
@@ -306,10 +320,30 @@ public final class MixedModInventory {
 			try (InputStream input = zip.getInputStream(zip.getEntry(WORLD_MANIFEST))) {
 				manifest = WorldBridgeManifest.read(input, zip);
 			}
+		} else if (sideAddon || sidePlugin) {
+			Format format = miniWorldFormat(sideAddon, sidePlugin);
+			try (InputStream input = Files.newInputStream(format == Format.ADDON ? addonSidecar : pluginSidecar)) {
+				manifest = MiniWorldBridge.read(input, zip, format);
+			}
+			miniWorld = true;
+		} else if (zip != null && (zipAddon || zipPlugin)) {
+			Format format = miniWorldFormat(zipAddon, zipPlugin);
+			try (InputStream input = zip.getInputStream(zip.getEntry(format.descriptor))) {
+				manifest = MiniWorldBridge.read(input, zip, format);
+			}
+			miniWorld = true;
 		} else {
-			return finding(path, detected, Status.ADAPTER_REQUIRED, "no " + WORLD_MANIFEST);
+			String expected = kinds.contains(Kind.MINIWORLD_PLUGIN) ? Format.PLUGIN.descriptor
+					: kinds.contains(Kind.MINIWORLD) ? Format.ADDON.descriptor : WORLD_MANIFEST;
+			return finding(path, detected, Status.ADAPTER_REQUIRED, "no " + expected);
 		}
-		String detail = manifest.id().isEmpty() ? "world-start commands" : "bridge " + manifest.id();
+		String detail = manifest.id().isEmpty() ? "world-start commands"
+				: (miniWorld ? "Mini World bridge " : "bridge ") + manifest.id();
 		return new Entry(new Package(path, detected, Status.WORLD_BRIDGE, manifest.commands(Hook.START), detail), manifest);
+	}
+
+	private static Format miniWorldFormat(boolean addon, boolean plugin) throws IOException {
+		if (addon && plugin) throw new IOException("ambiguous Mini World descriptors: add-on and plugin pack at the same priority");
+		return addon ? Format.ADDON : Format.PLUGIN;
 	}
 }
